@@ -1,74 +1,46 @@
-# CS2 Predictive Engine v5
+# Professional CS:GO predictor (MR15)
 
-Predicts CS:GO / CS2 map winners from real HLTV-scraped professional
-match data. Pure-Python, runs in a single Jupyter notebook.
+A historical CS:GO map and tournament predictor built in a single Jupyter notebook, [`test.ipynb`](test.ipynb). It uses professional match results and round equipment data from the [CS:GO professional matches archive](https://www.kaggle.com/datasets/mateusdmachado/csgo-professional-matches).
 
----
+The notebook models the historical MR15 format, not the current CS2 ruleset. Teams switch sides after 15 rounds; a map is won at 16 rounds or continues into MR3 overtime after 15–15.
 
-## Results at a glance
+## What it does
 
-Held-out test set (299 matches, Dec 2019 – Mar 2020):
+- Loads a continuous two-year window ending on the last day with round-by-round equipment coverage. Qualifiers and smaller events are included when their records pass validation; there is no top-12 team cutoff.
+- Checks that map results and equipment records agree, excluding forfeits, unfinished results, conflicting duplicates and unusable round records. Actual final winners are retained for overtime maps.
+- Builds rolling team strength from Elo and historical rankings, using information available before each day.
+- Fits monthly round models using earlier data, a 90-day decay half-life and up to one year of history. Team-specific Markov chains model transitions between four equipment tiers, with pooled estimates for sparse data and reduced weight for substantially changed lineups.
+- Uses dynamic programming to estimate map win probabilities from the score, sides and equipment states. A strength-only model provides a comparison to the team Markov model.
+- Evaluates pre-map and live predictions chronologically, including checkpoints before rounds 6, 11, 16, 21 and 26. It also compares models using paired Brier-score differences, with resampling by series.
+- Replays seven historical playoff brackets from the semifinal stage and simulates the full IEM Beijing 2019 event, from group matches through the final. Each uses 10,000 simulated draws per model.
 
-| Metric                                      | Value                            |
-| ------------------------------------------- | -------------------------------- |
-| Accuracy                                    | **61.9%**                  |
-| Brier score                                 | 0.2364                           |
-| Log loss                                    | 0.6653                           |
-| ROC AUC                                     | 0.633                            |
-| Rank-only baseline                          | 57.5%                            |
-| Random baseline                             | 50.0%                            |
-| Best single ablation                        | rank + win-rate =**62.9%** |
-| Champion Brier (Monte Carlo, full test set) | **0.0454**                 |
+## Requirements and setup
 
-Monte Carlo champion predictions:
+- Python with Jupyter, NumPy, pandas, Matplotlib and a **CUDA-enabled PyTorch** installation.
+- An NVIDIA GPU and a working CUDA-enabled Python kernel. The notebook raises an error if CUDA is unavailable; there is no CPU fallback.
+- Internet access for the first download, unless the verified archive is already available locally.
 
-| Scenario                      | Matches | Actual champion | Predicted champion | P(champ) | Champion Brier | Pearson r |
-| ----------------------------- | ------- | --------------- | ------------------ | -------- | -------------- | --------- |
-| Full test set                 | 299     | G2              | mousesports        | 69.1%    | 0.0454         | 0.932     |
-| Event 4901                    | 70      | Natus Vincere   | Natus Vincere      | 61.4%    | 0.0112         | 0.904     |
-| Verification slice (last 150) | 150     | Natus Vincere   | Natus Vincere      | 86.0%    | 0.0012         | 0.924     |
+Install the Python packages in your notebook environment, choosing a PyTorch build compatible with your GPU and CUDA setup. See the [PyTorch installation instructions](https://pytorch.org/get-started/locally/) for the appropriate command.
 
-Round-robin season simulation (28 common teams, 1000 seasons ×
-378 matches = 378,000 simulated matches):
+Open `test.ipynb`, select the CUDA-enabled kernel, and run the cells in order. The first run downloads the Kaggle archive if needed and checks its SHA-256 hash against the snapshot expected by the notebook. The notebook looks for `kaggle_csgo_professional.zip` in the current directory first, then in `C:\workspace\csgo_predictor_data`. It writes the download and generated CSVs under that Windows cache directory. Change `CACHE_DIR` in the first code cell if that path does not suit your system. The notebook also contains a machine-specific pandas fallback path; install pandas in your selected environment rather than relying on it.
 
-| Rank | Team          | Mean wins | Std  | P(1st place) |
-| ---- | ------------- | --------- | ---- | ------------ |
-| 1    | Astralis      | 17.77     | 2.37 | 35.7%        |
-| 2    | Liquid        | 16.72     | 2.53 | 20.8%        |
-| 3    | mousesports   | 16.22     | 2.54 | 17.8%        |
-| 4    | Natus Vincere | 15.36     | 2.54 | 9.0%         |
-| 5    | Vitality      | 14.64     | 2.43 | 4.6%         |
-| 6    | fnatic        | 14.63     | 2.66 | 6.9%         |
-| 7    | FURIA         | 14.40     | 2.60 | 4.5%         |
-| 8    | G2            | 14.27     | 2.57 | 3.4%         |
-| 9    | 100 Thieves   | 14.24     | 2.60 | 4.1%         |
-| 10   | FaZe          | 14.16     | 2.47 | 5.0%         |
+To run the full Beijing event simulation, first run the preceding cells, then run the final cell under **Run the entire tournament — IEM Beijing 2019**. Its tables appear in the notebook.
 
-(Full table produced inside the notebook.)
+## Outputs
 
----
+The notebook displays evaluation tables, charts and tournament forecasts. It also writes these files to `CACHE_DIR/outputs`:
 
-## What the model does
+| File | Contents |
+| --- | --- |
+| `archive_events.csv` | Events represented in the archive |
+| `premap_predictions.csv` | Held-out pre-map predictions |
+| `live_predictions.csv` | Held-out live checkpoint predictions |
+| `team_markov_transitions.csv` | Team equipment transition probabilities and weighted support |
+| `tournament_backtest.csv` | Playoff champion forecasts and scores |
+| `tournament_paths.csv` | Simulated playoff finalist and champion probabilities |
 
-1. **Loads real HLTV match data** (results + round-by-round economy)
-   and splits it chronologically into train / test.
-2. **Builds leakage-safe, time-decayed, Laplace-smoothed features** for
-   each match: team win rate, per-map win rate, per-side win rate,
-   momentum, win streak, and map side bias.
-3. **Fits a logistic-regression blend model** on those features using
-   walk-forward feature construction so no future information leaks in.
-4. **Tunes the time-decay half-life** via 2-fold chronological CV on the
-   training set only (best = 21 days).
-5. **Evaluates on the held-out test set** (accuracy, Brier, log loss,
-   ROC AUC, calibration curve, per-map accuracy, ablation study).
-6. **Fits a per-team economy-state Markov model** — `P(win | economy)`
-   and `P(next economy | economy)` — from real round data.
-7. **Computes live match win probability** via DP over
-   `(score_a, score_b, economy_a, economy_b)`.
-8. **Replays tournaments** with Monte Carlo (5,000 sims) and scores the
-   champion distribution with a Brier score.
-9. **Simulates full round-robin seasons** over the 28 common teams.
+## Data and limitations
 
----
+The saved notebook run covers **2 March 2018 to 1 March 2020**, with a held-out period starting on 1 September 2019. It reports 24,433 outcome maps and 23,295 maps with validated equipment data. Results may change if the code or verified archive snapshot changes; consult the notebook output for the current run.
 
-## Repository layout
+Equipment values are observed buy tiers, not player bank balances. The archive only records equipment through round 30, so overtime uses a pooled side/strength profile instead of observed overtime equipment. Tournament simulations approximate vetoes with uniformly sampled map orders and average over starting sides; they are historical backtests, not live forecasts. The seven playoff events were selected because their series and formats could be reconciled with public records.
